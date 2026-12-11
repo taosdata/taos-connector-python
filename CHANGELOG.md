@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v2.9.0 - 2026-12-09
+
+### Features:
+
+- support per-column TIMESTAMP precision decoding via `taos_fetch_fields_e` (requires `libtaos` >= 3.4.2.0)
+- support per-connection IANA timezone settings via `timezone=` and `set_option` while keeping offset-naive `datetime` default for `taos.connect()`
+- support 16MB BLOB values (4-byte length header) and preserve embedded NUL bytes in BLOB payloads
+- raise minimum Python version to 3.10 and upgrade `requests` to >= 2.33.0 (CVE-2024-47081)
+
+### Bug Fixes:
+
+- fix default local timestamp decoding across daylight saving time transitions so reading and rebinding whole-second timestamps preserves the instant
+- refresh Cursor implicit STMT2 caches after connection timezone changes and serialize parameterized execution with timezone settings
+- fix `pytz` DST transition offset errors when converting timestamps with explicit connection timezones
+- fix `TaosFieldEs` typed pointer validation and `ctypes` `argtypes` for `taos_field_count`, `taos_fetch_fields`, and `taos_fetch_fields_e`
+- fall back to `taos_fetch_fields` when `taos_fetch_fields_e` returns a NULL pointer
+- replace deprecated `datetime.utcfromtimestamp(0)` with `datetime(1970, 1, 1)` in `field.py` timestamp decoding initialization on Python 3.12+
+
+### Compatibility:
+
+- Native connection timezone APIs validate case-sensitive IANA names against the Python timezone database, including aliases without `/`. The original name is passed to `libtaos`, which may reject names it does not support. POSIX offset strings, Windows timezone names, and `tzinfo` objects are rejected before changing the native connection. An empty string selects UTC; `None` or `CLEAR` restores the default decoding policy.
+- `timezone=` sets the native connection timezone without changing the client-wide default. Native timezone errors raise `DatabaseError` and preserve the previous Python connection timezone.
+- SQL statements such as `SET TIMEZONE` and `ALTER LOCAL` are passed through without changing the Python decoding or binding timezone. Use `set_option(TSDB_OPTION_CONNECTION.TSDB_OPTION_CONNECTION_TIMEZONE.value, name)` to update both layers. The connector no longer issues internal `SELECT TIMEZONE()` queries.
+- On the same connection, synchronous `query()` / `execute()`, Cursor SQL and parameterized execution, and connection option updates share a lock to keep timezone snapshots consistent. These execution stages are serialized; use separate connections or a connection pool for parallel synchronous work. The lock does not cover subsequent result fetching, `query_a()`, or the full execution of directly held `TaosStmt` / `TaosStmt2` objects.
+
 ## v2.8.10 - 2026-07-21
 
 ### Bug Fixes:
