@@ -120,6 +120,10 @@ def init_topic():
 
 
 def cleanup_topic():
+    retryable_errors = (
+        "Topic subscribed cannot be dropped",
+        "Conflict transaction not completed",
+    )
     for attempt in range(10):
         conn = adapter_ha_connect()
         try:
@@ -127,7 +131,7 @@ def cleanup_topic():
             conn.execute(f"drop database if exists test_1782722646")
             return
         except Exception as err:
-            if "Topic subscribed cannot be dropped" not in str(err) or attempt == 9:
+            if not any(error in str(err) for error in retryable_errors) or attempt == 9:
                 raise
             time.sleep(1)
         finally:

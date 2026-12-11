@@ -25,6 +25,7 @@
 import ctypes
 import platform
 import inspect
+import re
 from ctypes import *
 from taos import log
 
@@ -108,9 +109,23 @@ def taos_get_client_info():
     return _libtaos.taos_get_client_info().decode("utf-8")
 
 
+_FIELD_TIMESTAMP_PRECISION_MIN_VERSION = (3, 4, 2, 0)
+
+
+def _parse_client_version(version):
+    # type: (str) -> Tuple[int, int, int, int]
+    if not isinstance(version, str):
+        return (0, 0, 0, 0)
+    parts = [int(part) for part in re.findall(r"\d+", version)[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
+
+
+_CLIENT_VERSION = _parse_client_version(taos_get_client_info())
 IS_V3 = False
 
-if taos_get_client_info().split(".")[0] < "3":
+if 0 < _CLIENT_VERSION[0] < 3:
     from taos.field import (
         CONVERT_FUNC,
         CONVERT_FUNC_BLOCK,
@@ -143,6 +158,7 @@ else:
         TaosFieldAllCls,
         convert_block_func_v3,
     )
+
     IS_V3 = True
 
 _libtaos.taos_fetch_fields.restype = ctypes.POINTER(TaosField)
@@ -163,7 +179,7 @@ except Exception as err:
 
 try:
     _libtaos.taos_consume.restype = ctypes.c_void_p
-    _libtaos.taos_consume.argstype = (c_void_p,)
+    _libtaos.taos_consume.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_consume"] = err
 
@@ -189,8 +205,8 @@ def taos_options(option, value):
 
 
 def taos_options_connection(connection, option, value):
-    _value = c_char_p(value.encode("utf-8"))
-    _libtaos.taos_options_connection(connection, option, _value)
+    _value = c_char_p(value.encode("utf-8")) if value is not None else None
+    return _libtaos.taos_options_connection(connection, option, _value)
 
 
 def taos_set_conn_mode(connection, mode, value):
@@ -645,7 +661,7 @@ def taos_consume(sub):
 
 try:
     _libtaos.taos_unsubscribe.restype = None
-    _libtaos.taos_unsubscribe.argstype = c_void_p, c_int
+    _libtaos.taos_unsubscribe.argtypes = c_void_p, c_int
 except Exception as err:
     _UNSUPPORTED["taos_unsubscribe"] = err
 
@@ -893,7 +909,7 @@ def taos_free_result(result):
 
 
 _libtaos.taos_field_count.restype = c_int
-_libtaos.taos_field_count.argstype = (c_void_p,)
+_libtaos.taos_field_count.argtypes = (c_void_p,)
 
 
 def taos_field_count(result):
@@ -907,7 +923,7 @@ def taos_num_fields(result):
 
 
 _libtaos.taos_fetch_fields.restype = c_void_p
-_libtaos.taos_fetch_fields.argstype = (c_void_p,)
+_libtaos.taos_fetch_fields.argtypes = (c_void_p,)
 
 
 def taos_fetch_fields_raw(result):
@@ -917,7 +933,7 @@ def taos_fetch_fields_raw(result):
 
 try:
     _libtaos.taos_fetch_fields_e.restype = c_void_p
-    _libtaos.taos_fetch_fields_e.argstype = (c_void_p,)
+    _libtaos.taos_fetch_fields_e.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_fetch_fields_e"] = err
 
@@ -941,17 +957,27 @@ def taos_fetch_fields_e(result):
     return TaosFieldEs(fields, count)
 
 
+def _supports_field_timestamp_precision():
+    # type: () -> bool
+    return IS_V3 and _CLIENT_VERSION >= _FIELD_TIMESTAMP_PRECISION_MIN_VERSION
+
+
 def taos_fetch_result_fields(result):
     # type: (c_void_p) -> TaosFields | TaosFieldEs
     if IS_V3 and "taos_fetch_fields_e" not in _UNSUPPORTED:
-        return taos_fetch_fields_e(result)
+        fields = taos_fetch_fields_e(result)
+        if fields is not None:
+            ptr = getattr(fields, "_fields", None)
+            count = getattr(fields, "count", None)
+            if ptr is None or count == 0 or bool(ptr):
+                return fields
     return taos_fetch_fields(result)
 
 
 def taos_get_field_precision(field, result_precision):
     # type: (TaosField | TaosFieldE, int) -> int
     field_type = field["type"]
-    if not IS_V3 or field_type != FieldType.C_TIMESTAMP:
+    if not _supports_field_timestamp_precision() or field_type != FieldType.C_TIMESTAMP:
         return result_precision
 
     field_precision = getattr(field, "precision", FieldType.C_TIMESTAMP_UNKNOWN)
@@ -981,7 +1007,7 @@ def taos_result_precision(result):
 
 
 _libtaos.taos_errno.restype = c_int
-_libtaos.taos_errno.argstype = (c_void_p,)
+_libtaos.taos_errno.argtypes = (c_void_p,)
 
 
 def taos_errno(result):
@@ -991,7 +1017,7 @@ def taos_errno(result):
 
 
 _libtaos.taos_errstr.restype = c_char_p
-_libtaos.taos_errstr.argstype = (c_void_p,)
+_libtaos.taos_errstr.argtypes = (c_void_p,)
 
 
 def taos_errstr(result=c_void_p(None)):
@@ -1001,7 +1027,7 @@ def taos_errstr(result=c_void_p(None)):
 
 
 _libtaos.taos_stop_query.restype = None
-_libtaos.taos_stop_query.argstype = (c_void_p,)
+_libtaos.taos_stop_query.argtypes = (c_void_p,)
 
 
 def taos_stop_query(result):
@@ -1012,7 +1038,7 @@ def taos_stop_query(result):
 
 try:
     _libtaos.taos_load_table_info.restype = c_int
-    _libtaos.taos_load_table_info.argstype = (c_void_p, c_char_p)
+    _libtaos.taos_load_table_info.argtypes = (c_void_p, c_char_p)
 except Exception as err:
     _UNSUPPORTED["taos_load_table_info"] = err
 
@@ -1028,7 +1054,7 @@ def taos_load_table_info(connection, tables):
 
 
 _libtaos.taos_validate_sql.restype = c_int
-_libtaos.taos_validate_sql.argstype = (c_void_p, c_char_p)
+_libtaos.taos_validate_sql.argtypes = (c_void_p, c_char_p)
 
 
 def taos_validate_sql(connection, sql):
@@ -1042,7 +1068,7 @@ def taos_validate_sql(connection, sql):
 
 
 _libtaos.taos_print_row.restype = c_int
-_libtaos.taos_print_row.argstype = (c_char_p, c_void_p, c_void_p, c_int)
+_libtaos.taos_print_row.argtypes = (c_char_p, c_void_p, c_void_p, c_int)
 
 
 def taos_print_row(row, fields, num_fields, buffer_size=4096):
@@ -1059,7 +1085,7 @@ def taos_print_row(row, fields, num_fields, buffer_size=4096):
 
 
 _libtaos.taos_select_db.restype = c_int
-_libtaos.taos_select_db.argstype = (c_void_p, c_char_p)
+_libtaos.taos_select_db.argtypes = (c_void_p, c_char_p)
 
 
 def taos_select_db(connection, db):
@@ -1071,7 +1097,7 @@ def taos_select_db(connection, db):
 
 
 _libtaos.taos_stmt_init.restype = c_void_p
-_libtaos.taos_stmt_init.argstype = (c_void_p,)
+_libtaos.taos_stmt_init.argtypes = (c_void_p,)
 
 
 def taos_stmt_init(connection):
@@ -1086,7 +1112,7 @@ def taos_stmt_init(connection):
 # taos_stmt_init_with_reqid
 try:
     _libtaos.taos_stmt_init_with_reqid.restype = c_void_p
-    _libtaos.taos_stmt_init_with_reqid.argstype = (c_void_p, c_int)
+    _libtaos.taos_stmt_init_with_reqid.argtypes = (c_void_p, c_int64)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_init_with_reqid"] = err
 
@@ -1096,7 +1122,7 @@ def taos_stmt_init_with_reqid(connection, req_id):
     """Create a statement query
 
     connection: c_void_p TAOS*
-    req_id: c_int
+    req_id: c_int64
 
     @return: c_void_p, *TAOS_STMT
     """
@@ -1105,7 +1131,7 @@ def taos_stmt_init_with_reqid(connection, req_id):
 
 
 _libtaos.taos_stmt_prepare.restype = c_int
-_libtaos.taos_stmt_prepare.argstype = (c_void_p, c_char_p, c_int)
+_libtaos.taos_stmt_prepare.argtypes = (c_void_p, c_char_p, c_ulong)
 
 
 def taos_stmt_prepare(stmt, sql):
@@ -1120,7 +1146,7 @@ def taos_stmt_prepare(stmt, sql):
 
 
 _libtaos.taos_stmt_close.restype = c_int
-_libtaos.taos_stmt_close.argstype = (c_void_p,)
+_libtaos.taos_stmt_close.argtypes = (c_void_p,)
 
 
 def taos_stmt_close(stmt):
@@ -1135,7 +1161,7 @@ def taos_stmt_close(stmt):
 
 try:
     _libtaos.taos_stmt_errstr.restype = c_char_p
-    _libtaos.taos_stmt_errstr.argstype = (c_void_p,)
+    _libtaos.taos_stmt_errstr.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_errstr"] = err
 
@@ -1153,7 +1179,7 @@ def taos_stmt_errstr(stmt):
 
 try:
     _libtaos.taos_stmt_set_tbname.restype = c_int
-    _libtaos.taos_stmt_set_tbname.argstype = (c_void_p, c_char_p)
+    _libtaos.taos_stmt_set_tbname.argtypes = (c_void_p, c_char_p)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_set_tbname"] = err
 
@@ -1171,7 +1197,7 @@ def taos_stmt_set_tbname(stmt, name):
 
 try:
     _libtaos.taos_stmt_set_tbname_tags.restype = c_int
-    _libtaos.taos_stmt_set_tbname_tags.argstype = (c_void_p, c_char_p, c_void_p)
+    _libtaos.taos_stmt_set_tbname_tags.argtypes = (c_void_p, c_char_p, c_void_p)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_set_tbname_tags"] = err
 
@@ -1190,7 +1216,7 @@ def taos_stmt_set_tbname_tags(stmt, name, tags):
 
 try:
     _libtaos.taos_stmt_is_insert.restype = c_int
-    _libtaos.taos_stmt_is_insert.argstype = (c_void_p, POINTER(c_int))
+    _libtaos.taos_stmt_is_insert.argtypes = (c_void_p, POINTER(c_int))
 except Exception as err:
     _UNSUPPORTED["taos_stmt_is_insert"] = err
 
@@ -1209,7 +1235,7 @@ def taos_stmt_is_insert(stmt):
 
 try:
     _libtaos.taos_stmt_num_params.restype = c_int
-    _libtaos.taos_stmt_num_params.argstype = (c_void_p, POINTER(c_int))
+    _libtaos.taos_stmt_num_params.argtypes = (c_void_p, POINTER(c_int))
 except Exception as err:
     _UNSUPPORTED["taos_stmt_num_params"] = err
 
@@ -1228,7 +1254,7 @@ def taos_stmt_num_params(stmt):
 
 try:
     _libtaos.taos_stmt_bind_param.restype = c_int
-    _libtaos.taos_stmt_bind_param.argstype = (c_void_p, c_void_p)
+    _libtaos.taos_stmt_bind_param.argtypes = (c_void_p, c_void_p)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_bind_param"] = err
 
@@ -1248,7 +1274,7 @@ def taos_stmt_bind_param(stmt, bind):
 
 try:
     _libtaos.taos_stmt_bind_param_batch.restype = c_int
-    _libtaos.taos_stmt_bind_param_batch.argstype = (c_void_p, c_void_p)
+    _libtaos.taos_stmt_bind_param_batch.argtypes = (c_void_p, c_void_p)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_bind_param_batch"] = err
 
@@ -1269,7 +1295,7 @@ def taos_stmt_bind_param_batch(stmt, bind):
 
 try:
     _libtaos.taos_stmt_bind_single_param_batch.restype = c_int
-    _libtaos.taos_stmt_bind_single_param_batch.argstype = (c_void_p, c_void_p, c_int)
+    _libtaos.taos_stmt_bind_single_param_batch.argtypes = (c_void_p, c_void_p, c_int)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_bind_single_param_batch"] = err
 
@@ -1289,7 +1315,7 @@ def taos_stmt_bind_single_param_batch(stmt, bind, col):
 
 try:
     _libtaos.taos_stmt_add_batch.restype = c_int
-    _libtaos.taos_stmt_add_batch.argstype = (c_void_p,)
+    _libtaos.taos_stmt_add_batch.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_add_batch"] = err
 
@@ -1306,7 +1332,7 @@ def taos_stmt_add_batch(stmt):
 
 try:
     _libtaos.taos_stmt_execute.restype = c_int
-    _libtaos.taos_stmt_execute.argstype = (c_void_p,)
+    _libtaos.taos_stmt_execute.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_execute"] = err
 
@@ -1323,7 +1349,7 @@ def taos_stmt_execute(stmt):
 
 try:
     _libtaos.taos_stmt_use_result.restype = c_void_p
-    _libtaos.taos_stmt_use_result.argstype = (c_void_p,)
+    _libtaos.taos_stmt_use_result.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_use_result"] = err
 
@@ -1342,7 +1368,7 @@ def taos_stmt_use_result(stmt):
 
 try:
     _libtaos.taos_stmt_affected_rows.restype = c_int
-    _libtaos.taos_stmt_affected_rows.argstype = (c_void_p,)
+    _libtaos.taos_stmt_affected_rows.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt_affected_rows"] = err
 
@@ -1360,9 +1386,9 @@ def taos_stmt_affected_rows(stmt):
 
 try:
     _libtaos.taos_schemaless_insert.restype = c_void_p
-    _libtaos.taos_schemaless_insert.argstype = (
+    _libtaos.taos_schemaless_insert.argtypes = (
         c_void_p,
-        c_void_p,
+        POINTER(c_char_p),
         c_int,
         c_int,
         c_int,
@@ -1375,7 +1401,7 @@ except Exception as err:
 # char *taos_stmt2_error(TAOS_STMT2 *stmt);
 try:
     _libtaos.taos_stmt2_error.restype = c_char_p
-    _libtaos.taos_stmt2_error.argstype = (c_void_p,)
+    _libtaos.taos_stmt2_error.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_error"] = err
 
@@ -1422,7 +1448,7 @@ def taos_stmt2_init(taos, option):
 # int taos_stmt2_prepare(TAOS_STMT2 *stmt, const char *sql, unsigned long length);
 try:
     _libtaos.taos_stmt2_prepare.restype = c_int
-    _libtaos.taos_stmt2_prepare.argstype = (c_void_p, c_char_p, c_ulong)
+    _libtaos.taos_stmt2_prepare.argtypes = (c_void_p, c_char_p, c_ulong)
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_prepare"] = err
 
@@ -1469,7 +1495,7 @@ def taos_stmt2_bind_param(stmt, bindv, col_idx):
 # int taos_stmt2_exec(TAOS_STMT2 *stmt, int *affected_rows);
 try:
     _libtaos.taos_stmt2_exec.restype = c_int
-    _libtaos.taos_stmt2_exec.argstype = (c_void_p, ctypes.POINTER(ctypes.c_int))
+    _libtaos.taos_stmt2_exec.argtypes = (c_void_p, ctypes.POINTER(ctypes.c_int))
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_exec"] = err
 
@@ -1494,7 +1520,7 @@ def taos_stmt2_exec(stmt):
 # int taos_stmt2_close(TAOS_STMT2 *stmt);
 try:
     _libtaos.taos_stmt2_close.restype = c_int
-    _libtaos.taos_stmt2_close.argstype = (c_void_p,)
+    _libtaos.taos_stmt2_close.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_close"] = err
 
@@ -1516,7 +1542,7 @@ def taos_stmt2_close(stmt):
 # int taos_stmt2_is_insert(TAOS_STMT2 *stmt, int *insert);
 try:
     _libtaos.taos_stmt2_is_insert.restype = c_int
-    _libtaos.taos_stmt2_is_insert.argstype = (c_void_p, ctypes.POINTER(ctypes.c_int))
+    _libtaos.taos_stmt2_is_insert.argtypes = (c_void_p, ctypes.POINTER(ctypes.c_int))
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_is_insert"] = err
 
@@ -1538,17 +1564,18 @@ def taos_stmt2_is_insert(stmt):
     return is_insert.value != 0
 
 
-# int taos_stmt2_get_fields(TAOS_STMT2 *stmt, int *count, TAOS_FIELD_E **fields);
+# int taos_stmt2_get_fields(TAOS_STMT2 *stmt, int *count, TAOS_FIELD_ALL **fields);
 try:
     _libtaos.taos_stmt2_get_fields.restype = c_int
-    _libtaos.taos_stmt2_get_fields.argstype = (c_void_p, c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p)
+    _libtaos.taos_stmt2_get_fields.argtypes = (c_void_p, POINTER(c_int), POINTER(POINTER(TaosFieldAll)))
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_get_fields"] = err
 
 
-# void taos_stmt2_free_fields(TAOS_STMT2 *stmt, TAOS_FIELD_E *fields);
+# void taos_stmt2_free_fields(TAOS_STMT2 *stmt, TAOS_FIELD_ALL *fields);
 try:
-    _libtaos.taos_stmt2_free_fields.argstype = (c_void_p, c_int, ctypes.c_void_p)
+    _libtaos.taos_stmt2_free_fields.restype = None
+    _libtaos.taos_stmt2_free_fields.argtypes = (c_void_p, POINTER(TaosFieldAll))
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_free_fields"] = err
 
@@ -1601,7 +1628,7 @@ def taos_stmt2_get_fields(stmt):
 # TAOS_RES *taos_stmt2_result(TAOS_STMT2 *stmt);
 try:
     _libtaos.taos_stmt2_result.restype = c_void_p
-    _libtaos.taos_stmt2_result.argstype = (c_void_p,)
+    _libtaos.taos_stmt2_result.argtypes = (c_void_p,)
 except Exception as err:
     _UNSUPPORTED["taos_stmt2_result"] = err
 
@@ -1661,13 +1688,13 @@ def taos_schemaless_insert(
 
 try:
     _libtaos.taos_schemaless_insert_ttl.restype = c_void_p
-    _libtaos.taos_schemaless_insert_ttl.argstype = (
+    _libtaos.taos_schemaless_insert_ttl.argtypes = (
         c_void_p,
-        c_void_p,
+        POINTER(c_char_p),
         c_int,
         c_int,
         c_int,
-        c_int,
+        c_int32,
     )
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_ttl"] = err
@@ -1711,14 +1738,14 @@ def taos_schemaless_insert_ttl(
 
 try:
     _libtaos.taos_schemaless_insert_ttl_with_reqid.restype = c_void_p
-    _libtaos.taos_schemaless_insert_ttl_with_reqid.argstype = (
+    _libtaos.taos_schemaless_insert_ttl_with_reqid.argtypes = (
         c_void_p,
-        c_void_p,
+        POINTER(c_char_p),
         c_int,
         c_int,
         c_int,
-        c_int,
-        c_int,
+        c_int32,
+        c_int64,
     )
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_ttl_with_reqid"] = err
@@ -1764,7 +1791,7 @@ def taos_schemaless_insert_ttl_with_reqid(
 
 try:
     _libtaos.taos_schemaless_insert_with_reqid.restype = c_void_p
-    _libtaos.taos_schemaless_insert_with_reqid.argstype = c_void_p, c_void_p, c_int, c_int, c_int, c_int
+    _libtaos.taos_schemaless_insert_with_reqid.argtypes = c_void_p, POINTER(c_char_p), c_int, c_int, c_int, c_int64
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_with_reqid"] = err
 
@@ -1794,11 +1821,11 @@ def taos_schemaless_insert_with_reqid(connection, lines, protocol, precision, re
 
 try:
     _libtaos.taos_schemaless_insert_raw.restype = c_void_p
-    _libtaos.taos_schemaless_insert_raw.argstype = (
+    _libtaos.taos_schemaless_insert_raw.argtypes = (
         c_void_p,
         c_char_p,
         c_int,
-        c_int,
+        POINTER(c_int32),
         c_int,
         c_int,
     )
@@ -1840,14 +1867,14 @@ def taos_schemaless_insert_raw(
 
 try:
     _libtaos.taos_schemaless_insert_raw_with_reqid.restype = c_void_p
-    _libtaos.taos_schemaless_insert_raw_with_reqid.argstype = (
+    _libtaos.taos_schemaless_insert_raw_with_reqid.argtypes = (
         c_void_p,
         c_char_p,
         c_int,
+        POINTER(c_int32),
         c_int,
         c_int,
-        c_int,
-        c_int,
+        c_int64,
     )
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_raw_with_reqid"] = err
@@ -1898,14 +1925,14 @@ def taos_schemaless_insert_raw_with_reqid(
 
 try:
     _libtaos.taos_schemaless_insert_raw_ttl.restype = c_void_p
-    _libtaos.taos_schemaless_insert_raw_ttl.argstype = (
+    _libtaos.taos_schemaless_insert_raw_ttl.argtypes = (
         c_void_p,
         c_char_p,
         c_int,
+        POINTER(c_int32),
         c_int,
         c_int,
-        c_int,
-        c_int,
+        c_int32,
     )
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_raw_ttl"] = err
@@ -1956,15 +1983,15 @@ def taos_schemaless_insert_raw_ttl(
 
 try:
     _libtaos.taos_schemaless_insert_raw_ttl_with_reqid.restype = c_void_p
-    _libtaos.taos_schemaless_insert_raw_ttl_with_reqid.argstype = (
+    _libtaos.taos_schemaless_insert_raw_ttl_with_reqid.argtypes = (
         c_void_p,
         c_char_p,
         c_int,
+        POINTER(c_int32),
         c_int,
         c_int,
-        c_int,
-        c_int,
-        c_int,
+        c_int32,
+        c_int64,
     )
 except Exception as err:
     _UNSUPPORTED["taos_schemaless_insert_raw_ttl_with_reqid"] = err
@@ -2354,7 +2381,7 @@ def unsupported_methods():
 
 
 try:
-    _libtaos.taos_get_table_vgId.argstype = (c_void_p, c_char_p, c_char_p, POINTER(c_int))
+    _libtaos.taos_get_table_vgId.argtypes = (c_void_p, c_char_p, c_char_p, POINTER(c_int))
     _libtaos.taos_get_table_vgId.restype = c_int
 except Exception as err:
     _UNSUPPORTED["taos_get_table_vgId"] = err
@@ -2373,7 +2400,7 @@ def taos_get_table_vgId(conn, db, table):
 
 
 try:
-    _libtaos.tmq_get_res_type.argstype = (c_void_p,)
+    _libtaos.tmq_get_res_type.argtypes = (c_void_p,)
     _libtaos.tmq_get_res_type.restype = c_int
 except Exception as err:
     _UNSUPPORTED["tmq_get_res_type"] = err
@@ -2385,7 +2412,7 @@ def tmq_get_res_type(message):
 
 
 try:
-    _libtaos.tmq_get_vgroup_offset.argstype = (c_void_p,)
+    _libtaos.tmq_get_vgroup_offset.argtypes = (c_void_p,)
     _libtaos.tmq_get_vgroup_offset.restype = c_int64
 except Exception as err:
     _UNSUPPORTED["tmq_get_vgroup_offset"] = err
@@ -2476,7 +2503,7 @@ class TmqTopicAssignments(Structure):
 
 
 try:
-    _libtaos.tmq_get_topic_assignment.argstype = (c_void_p, c_char_p, c_void_p, POINTER(c_int))
+    _libtaos.tmq_get_topic_assignment.argtypes = (c_void_p, c_char_p, POINTER(c_void_p), POINTER(c_int32))
     _libtaos.tmq_get_topic_assignment.restype = c_int
 except Exception as err:
     _UNSUPPORTED["tmq_get_topic_assignment"] = err
@@ -2509,7 +2536,7 @@ def tmq_get_topic_assignment(tmq, topic_name):
 
 
 try:
-    _libtaos.tmq_offset_seek.argstype = (c_void_p, c_char_p, c_int32, c_int64)
+    _libtaos.tmq_offset_seek.argtypes = (c_void_p, c_char_p, c_int32, c_int64)
     _libtaos.tmq_offset_seek.restype = c_int
 except Exception as err:
     _UNSUPPORTED["tmq_offset_seek"] = err
@@ -2522,7 +2549,7 @@ def tmq_offset_seek(tmq, topic_name, vgroup_id, offset):
 
 
 try:
-    _libtaos.tmq_committed.argstype = (c_void_p, c_char_p, c_int32)
+    _libtaos.tmq_committed.argtypes = (c_void_p, c_char_p, c_int32)
     _libtaos.tmq_committed.restype = c_int64
 except Exception as err:
     _UNSUPPORTED["tmq_committed"] = err
@@ -2537,7 +2564,7 @@ def tmq_committed(tmq, topic, vgroup_id):
 
 
 try:
-    _libtaos.tmq_position.argstype = (c_void_p, c_char_p, c_int32)
+    _libtaos.tmq_position.argtypes = (c_void_p, c_char_p, c_int32)
     _libtaos.tmq_position.restype = c_int64
 except Exception as err:
     _UNSUPPORTED["tmq_position"] = err

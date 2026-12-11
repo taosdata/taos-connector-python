@@ -29,6 +29,7 @@ from taos.cinterface import *
 from taos.constants import FieldType
 from taos.error import *
 
+
 class TaosCursor(object):
     """Database cursor which is used to manage the context of a fetch operation.
 
@@ -55,7 +56,7 @@ class TaosCursor(object):
         self._rowcount = -1
         self._connection = None
         self._result = None
-        self._result_timezone = None
+        self._result_timezone = DEFAULT_TIMEZONE
         self._stmt_result = None
         self._fields = None
         self._block = None
@@ -164,32 +165,33 @@ class TaosCursor(object):
             # TODO : change the exception raised here
             raise ProgrammingError("Cursor is not connected")
 
-        if self._stmt is None or self._bind_sql != operation:
-            if self._stmt is not None:
-                self._stmt.close()
-                self._stmt = None
+        with self._connection._timezone_lock:
+            if self._stmt is None or self._bind_sql != operation or self._stmt._timezone != self._connection._timezone:
+                if self._stmt is not None:
+                    self._stmt.close()
+                    self._stmt = None
 
-            self._stmt = self._connection.statement2(operation)
-            self._bind_sql = operation
-            log.debug(f"bind sql: {operation}, params: {params}")
-            if self._stmt is None:
-                raise OperationalError("Failed to initialize statement")
-            # Here we handle the data format of unbound super tables called by SQLAlchemy
-            if is_convert and not self._stmt.is_tbname:
-                if isinstance(params[0], (list, tuple, set)):
-                    params = [[list(col) for col in zip(*params)]]
+                self._stmt = self._connection.statement2(operation)
+                self._bind_sql = operation
+                log.debug(f"bind sql: {operation}, params: {params}")
+                if self._stmt is None:
+                    raise OperationalError("Failed to initialize statement")
+                # Here we handle the data format of unbound super tables called by SQLAlchemy
+                if is_convert and not self._stmt.is_tbname:
+                    if isinstance(params[0], (list, tuple, set)):
+                        params = [[list(col) for col in zip(*params)]]
 
-        self._stmt.bind_param(None, None, params)
-        self._stmt.execute()
-        if self._stmt.is_insert():
-            self._affected_rows = self._stmt.affected_rows
-            self._rowcount = self._affected_rows
-            return self._affected_rows
-        else:
-            self._stmt_result = self._stmt.result()
-            self._fields = self._stmt_result.fields
-            self._handle_result()
-            return self._stmt_result
+            self._stmt.bind_param(None, None, params)
+            self._stmt.execute()
+            if self._stmt.is_insert():
+                self._affected_rows = self._stmt.affected_rows
+                self._rowcount = self._affected_rows
+                return self._affected_rows
+            else:
+                self._stmt_result = self._stmt.result()
+                self._fields = self._stmt_result.fields
+                self._handle_result()
+                return self._stmt_result
 
     def _execute_sql(self, operation, req_id: Optional[int] = None):
         """Prepare and execute a database operation (query or command)."""
@@ -199,12 +201,13 @@ class TaosCursor(object):
 
         sql = operation
         self._last_sql = sql
-        should_sync_timezone = self._connection._is_set_timezone_statement(sql)
 
-        if req_id is None:
-            self._result = taos_query(self._connection._conn, sql)
-        else:
-            self._result = taos_query_with_reqid(self._connection._conn, sql, req_id)
+        with self._connection._timezone_lock:
+            if req_id is None:
+                self._result = taos_query(self._connection._conn, sql)
+            else:
+                self._result = taos_query_with_reqid(self._connection._conn, sql, req_id)
+            self._result_timezone = self._connection._timezone
         # print("   << Query ({}) Exec Done".format(localSeqNum))
         if self._logfile:
             with open(self._logfile, "a", encoding="utf-8") as logfile:
@@ -214,11 +217,8 @@ class TaosCursor(object):
             affected_rows = taos_affected_rows(self._result)
             self._affected_rows = affected_rows
             self._rowcount = affected_rows
-            if should_sync_timezone and taos_errno(self._result) == 0:
-                self._connection._sync_python_timezone()
             return affected_rows
         else:
-            self._result_timezone = self._connection._timezone
             self._fields = taos_fetch_result_fields(self._result)
             return self._handle_result()
 
@@ -432,7 +432,7 @@ class TaosCursor(object):
         if self._result is not None:
             taos_free_result(self._result)
         self._result = None
-        self._result_timezone = None
+        self._result_timezone = DEFAULT_TIMEZONE
         self._fields = None
         self._block = None
         self._block_rows = -1

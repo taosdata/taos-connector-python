@@ -22,10 +22,9 @@
 
 # encoding:UTF-8
 
-import re
 from typing import Optional, List
+from threading import RLock
 import pytz
-from tzlocal.windows_tz import win_tz
 
 from taos.cinterface import *
 from taos.constants import TSDB_CONNECTIONS_MODE, TSDB_OPTION_CONNECTION
@@ -48,7 +47,8 @@ class TaosConnection(object):
         self._port = 0
         self._config = None
         self._tz = None
-        self._timezone = None
+        self._timezone = DEFAULT_TIMEZONE
+        self._timezone_lock = RLock()
         self.decode_binary = True
         self._charset = None
         self._user_app = None
@@ -58,7 +58,9 @@ class TaosConnection(object):
         self._bearer_token = None
 
         self._init_config(**kwargs)
-        self._chandle = CTaosInterface(self._config, self._tz)
+        if self._tz is not None:
+            self._parse_python_timezone(self._tz)
+        self._chandle = CTaosInterface(self._config)
 
         if self._bearer_token:
             self._conn = self._chandle.connect_token(self._host, self._bearer_token, self._database, self._port)
@@ -68,6 +70,13 @@ class TaosConnection(object):
             )
         else:
             self._conn = self._chandle.connect(self._host, self._user, self._password, self._database, self._port)
+
+        if self._tz is not None:
+            try:
+                self.set_option(TSDB_OPTION_CONNECTION.TSDB_OPTION_CONNECTION_TIMEZONE.value, self._tz)
+            except Exception:
+                self.close()
+                raise
 
         if self._charset is not None:
             self.set_option(TSDB_OPTION_CONNECTION.TSDB_OPTION_CONNECTION_CHARSET.value, self._charset)
@@ -83,8 +92,6 @@ class TaosConnection(object):
                 self.set_mode(TSDB_CONNECTIONS_MODE.TSDB_CONNECTIONS_MODE_BI.value, 1)
             else:
                 self.set_mode(TSDB_CONNECTIONS_MODE.TSDB_CONNECTIONS_MODE_BI.value, 0)
-
-        self._sync_python_timezone()
 
     def _init_config(self, **kwargs):
         # host
@@ -153,116 +160,31 @@ class TaosConnection(object):
         return taos_get_server_info(self._conn)
 
     def set_option(self, option, value):
-        taos_options_connection(self._conn, option, value)
-
-    def _set_python_timezone(self, tz):
-        if tz is None:
-            self._timezone = None
-            return
-
-        if isinstance(tz, bytes):
-            tz = tz.decode("utf-8")
-        self._timezone = self._parse_python_timezone(str(tz))
+        if isinstance(option, TSDB_OPTION_CONNECTION):
+            option = option.value
+        is_timezone = option == TSDB_OPTION_CONNECTION.TSDB_OPTION_CONNECTION_TIMEZONE.value
+        is_clear = option == TSDB_OPTION_CONNECTION.TSDB_OPTION_CONNECTION_CLEAR.value
+        if is_timezone:
+            timezone = DEFAULT_TIMEZONE if value is None else self._parse_python_timezone(value)
+        elif is_clear:
+            timezone = DEFAULT_TIMEZONE
+        with self._timezone_lock:
+            code = taos_options_connection(self._conn, option, value)
+            if is_timezone or is_clear:
+                if code != 0:
+                    raise DatabaseError(taos_errstr(), code)
+                self._timezone = timezone
 
     @staticmethod
     def _parse_python_timezone(value):
-        # Preserve Windows names such as "Central Standard Time (Mexico)"
-        # while discarding TDengine's trailing display data "(CST, +0800)".
-        tz_name = re.sub(r"\s+\([^()]*,\s*[+-]\d{4}\)$", "", value).strip()
-        if tz_name in win_tz:
-            tz_name = win_tz[tz_name]
-
-        match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})?", tz_name)
-        if match is not None:
-            sign, hours, minutes = match.groups()
-            hours = int(hours)
-            minutes = int(minutes or 0)
-            if hours > 23 or minutes > 59:
-                raise pytz.UnknownTimeZoneError(tz_name)
-            offset = hours * 60 + minutes
-            return pytz.FixedOffset(offset if sign == "+" else -offset)
-
-        match = re.fullmatch(r"UTC([+-])(\d{1,2})(?::?(\d{2}))?", tz_name, re.IGNORECASE)
-        if match is not None:
-            sign, hours, minutes = match.groups()
-            hours = int(hours)
-            minutes = int(minutes or 0)
-            if hours > 23 or minutes > 59:
-                raise pytz.UnknownTimeZoneError(tz_name)
-            offset = hours * 60 + minutes
-            # TDengine's UTC offsets use POSIX signs: UTC-8 is UTC+08:00.
-            return pytz.FixedOffset(-offset if sign == "+" else offset)
-
-        return pytz.timezone(tz_name)
-
-    @staticmethod
-    def _is_set_timezone_statement(sql):
-        if not isinstance(sql, str):
-            return False
-
-        tokens = []
-        index = 0
-        length = len(sql)
-        while index < length and len(tokens) < 3:
-            if sql[index].isspace():
-                index += 1
-                continue
-            if sql.startswith("--", index):
-                newline = sql.find("\n", index + 2)
-                index = length if newline == -1 else newline + 1
-                continue
-            if sql.startswith("/*", index):
-                comment_end = sql.find("*/", index + 2)
-                if comment_end == -1:
-                    return False
-                index = comment_end + 2
-                continue
-            if sql[index] in ("'", '"'):
-                quote = sql[index]
-                index += 1
-                start = index
-                while index < length and sql[index] != quote:
-                    index += 1
-                if index == length:
-                    return False
-                tokens.append(sql[start:index].upper())
-                index += 1
-                continue
-            if not (sql[index].isalpha() or sql[index] == "_"):
-                return False
-            start = index
-            index += 1
-            while index < length and (sql[index].isalnum() or sql[index] == "_"):
-                index += 1
-            tokens.append(sql[start:index].upper())
-
-        return tokens[:2] == ["SET", "TIMEZONE"] or tokens == ["ALTER", "LOCAL", "TIMEZONE"]
-
-    def _sync_python_timezone(self):
-        if self._conn is None:
-            return
-
-        res = taos_query(self._conn, "select timezone()")
-        try:
-            errno = taos_errno(res)
-            if errno != 0:
-                raise ProgrammingError(taos_errstr(res), errno)
-
-            fields = taos_fetch_result_fields(res)
-            # Connection state must always use text, independently from how callers
-            # request BINARY query results.
-            block, num_of_rows = taos_fetch_block(res, fields, decode_binary=True)
-            errno = taos_errno(res)
-            if errno != 0:
-                raise ProgrammingError(taos_errstr(res), errno)
-            if num_of_rows == 0:
-                return
-
-            timezone_value = block[0][0]
-            if timezone_value is not None:
-                self._set_python_timezone(timezone_value)
-        finally:
-            taos_free_result(res)
+        if not isinstance(value, str):
+            raise ProgrammingError("timezone must be an IANA timezone name string")
+        if value == "":
+            # The native connection option also treats an empty string as UTC.
+            return pytz.UTC
+        if value not in pytz.all_timezones_set:
+            raise ProgrammingError(f"invalid timezone {value!r}: expected an IANA timezone name")
+        return pytz.timezone(value)
 
     def set_mode(self, mode, value):
         taos_set_conn_mode(self._conn, mode, value)
@@ -276,14 +198,12 @@ class TaosConnection(object):
         return self.query(sql, req_id).affected_rows
 
     def query(self, sql: str, req_id: Optional[int] = None) -> TaosResult:
-        should_sync_timezone = self._is_set_timezone_statement(sql)
-        if req_id is None:
-            res = taos_query(self._conn, sql)
-        else:
-            res = taos_query_with_reqid(self._conn, sql, req_id)
-        if should_sync_timezone and taos_errno(res) == 0:
-            self._sync_python_timezone()
-        return TaosResult(res, close_after=True, decode_binary=self.decode_binary, timezone=self._timezone)
+        with self._timezone_lock:
+            if req_id is None:
+                res = taos_query(self._conn, sql)
+            else:
+                res = taos_query_with_reqid(self._conn, sql, req_id)
+            return TaosResult(res, close_after=True, decode_binary=self.decode_binary, timezone=self._timezone)
 
     def query_a(self, sql: str, callback: async_query_callback_type, param: c_void_p, req_id: Optional[int] = None):
         """Asynchronously query a sql with callback function"""
@@ -315,11 +235,11 @@ class TaosConnection(object):
         # type: (str | None) -> TaosStmt|None
         if self._conn is None:
             return None
-        stmt = taos_stmt_init(self._conn)
-        if sql is not None:
-            taos_stmt_prepare(stmt, sql)
-
-        return TaosStmt(stmt, decode_binary=self.decode_binary, timezone=self._timezone)
+        with self._timezone_lock:
+            stmt = taos_stmt_init(self._conn)
+            if sql is not None:
+                taos_stmt_prepare(stmt, sql)
+            return TaosStmt(stmt, decode_binary=self.decode_binary, timezone=self._timezone)
 
     def statement2(self, sql=None, option=None):
         # type: (str | None, TaosStmt2Option | None) -> TaosStmt2|None
@@ -327,12 +247,12 @@ class TaosConnection(object):
             return None
         if option is not None:
             option = option.get_impl()
-        _stmt2 = taos_stmt2_init(self._conn, option)
-        stmt2 = TaosStmt2(_stmt2, decode_binary=self.decode_binary, timezone=self._timezone)
-        if sql is not None:
-            stmt2.prepare(sql)
-
-        return stmt2
+        with self._timezone_lock:
+            _stmt2 = taos_stmt2_init(self._conn, option)
+            stmt2 = TaosStmt2(_stmt2, decode_binary=self.decode_binary, timezone=self._timezone)
+            if sql is not None:
+                stmt2.prepare(sql)
+            return stmt2
 
     def load_table_info(self, tables):
         # type: (str) -> None
@@ -354,12 +274,13 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         lines = [
             'ste,t2=5,t3=L"ste" c1=true,c2=4,c3="string" 1626056811855516532',
         ]
-        conn.schemaless_insert(lines, 0, "ns")
+        conn.schemaless_insert(lines, taos.SmlProtocol.LINE_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
 
         2.OpenTSDB telnet style API format support
@@ -369,12 +290,13 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         lines = [
             'cpu_load 1626056811855516532ns 2.0f32 id="tb1",host="host0",interface="eth0"',
         ]
-        conn.schemaless_insert(lines, 1, None)
+        conn.schemaless_insert(lines, taos.SmlProtocol.TELNET_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
 
         3.OpenTSDB HTTP JSON format support
@@ -384,7 +306,8 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         payload = ['''
         {
@@ -399,7 +322,7 @@ class TaosConnection(object):
                 }
         }
         ''']
-        conn.schemaless_insert(lines, 2, None)
+        conn.schemaless_insert(payload, taos.SmlProtocol.JSON_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
         """
         if ttl is None:
@@ -454,10 +377,11 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         lines = 'ste,t2=5,t3=L"ste" c1=true,c2=4,c3="string" 1626056811855516532'
-        conn.schemaless_insert_raw(lines, 0, "ns")
+        conn.schemaless_insert_raw(lines, taos.SmlProtocol.LINE_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
 
         2.OpenTSDB telnet style API format support
@@ -467,10 +391,11 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         lines = 'cpu_load 1626056811855516532ns 2.0f32 id="tb1",host="host0",interface="eth0"'
-        conn.schemaless_insert_raw(lines, 1, None)
+        conn.schemaless_insert_raw(lines, taos.SmlProtocol.TELNET_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
 
         3.OpenTSDB HTTP JSON format support
@@ -480,7 +405,8 @@ class TaosConnection(object):
         ```python
         import taos
         conn = taos.connect()
-        conn.exec("drop database if exists test")
+        conn.execute("drop database if exists test")
+        conn.execute("create database if not exists test schemaless 1 precision 'ns'")
         conn.select_db("test")
         payload = '''
         {
@@ -495,7 +421,7 @@ class TaosConnection(object):
                 }
         }
         '''
-        conn.schemaless_insert_raw(lines, 2, None)
+        conn.schemaless_insert_raw(payload, taos.SmlProtocol.JSON_PROTOCOL, taos.SmlPrecision.NOT_CONFIGURED)
         ```
         """
         if ttl is None:

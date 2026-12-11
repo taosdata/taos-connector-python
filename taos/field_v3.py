@@ -270,7 +270,7 @@ class TaosFieldEs(object):
         """Init class."""
         if isinstance(fields, ctypes.c_void_p):
             self._fields = ctypes.cast(fields, ctypes.POINTER(TaosFieldE))
-        if isinstance(fields, ctypes.POINTER(TaosField)):
+        if isinstance(fields, ctypes.POINTER(TaosFieldE)):
             self._fields = fields
         self._count = count
         self._iter = 0

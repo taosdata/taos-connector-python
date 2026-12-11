@@ -22,7 +22,7 @@
 
 [tool.poetry]
 name = "taospy"
-version = "2.8.10"
+version = "2.9.0"
 description = "The official TDengine Python connector"
 authors = ["Taosdata Inc. <support@taosdata.com>"]
 license = "MIT"
@@ -36,7 +36,7 @@ packages = [{ include = "taos" }, { include = "taosrest" }]
 "taosrest" = "taosrest.sqlalchemy:TaosRestDialect"
 
 [tool.poetry.dependencies]
-python = ">=3.7,<4.0"
+python = ">=3.10,<4.0"
 pytz = "*"
 tzlocal = "^2.1"
 iso8601 = "1.0.2"

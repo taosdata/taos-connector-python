@@ -26,34 +26,34 @@ import ctypes
 from ctypes import *
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytz
+from tzlocal import get_localzone
 
 from taos.constants import FieldType
 from taos.error import DatabaseError
 
 _priv_tz = None
 _utc_tz = pytz.timezone("UTC")
+# Repository FQ tests still save and override this legacy compatibility value.
 try:
     _datetime_epoch = datetime.fromtimestamp(0)
 except OSError:
     _datetime_epoch = datetime.fromtimestamp(86400) - timedelta(seconds=86400)
-_utc_datetime_epoch = _utc_tz.localize(datetime.utcfromtimestamp(0))
-_priv_datetime_epoch = None
+_utc_datetime_epoch = _utc_tz.localize(datetime(1970, 1, 1))
 DEFAULT_TIMEZONE = object()
 
 
 def set_tz(tz):
     # type: (str) -> None
-    global _priv_tz, _priv_datetime_epoch
+    global _priv_tz
     if tz is None:
         _priv_tz = None
-        _priv_datetime_epoch = None
         return
     if isinstance(tz, str):
         tz = pytz.timezone(tz)
     _priv_tz = tz
-    _priv_datetime_epoch = _utc_datetime_epoch.astimezone(_priv_tz)
 
 
 def get_tz():
@@ -61,17 +61,34 @@ def get_tz():
     return _priv_tz
 
 
-def _get_datetime_epoch(timezone):
+def _resolve_timezone(timezone):
     if timezone is DEFAULT_TIMEZONE:
-        return _datetime_epoch if _priv_tz is None else _priv_datetime_epoch
-    if timezone is None:
-        return _datetime_epoch
-    return _utc_datetime_epoch.astimezone(timezone)
+        return _priv_tz
+    return timezone
+
+
+def _local_datetime_from_timestamp(seconds, microseconds=0):
+    try:
+        return datetime.fromtimestamp(seconds).replace(microsecond=microseconds)
+    except (OSError, ValueError, OverflowError):
+        value = _utc_datetime_epoch + timedelta(seconds=seconds, microseconds=microseconds)
+        local_timezone = get_localzone()
+        zone = getattr(local_timezone, "zone", None)
+        if zone in pytz.all_timezones_set:
+            # Preserve fold when dropping tzinfo after a repeated local hour.
+            # ZoneInfo also applies recurring DST rules beyond pytz's last transition.
+            with pytz.open_resource(zone) as timezone_file:
+                local_timezone = ZoneInfo.from_file(timezone_file, key=zone)
+        return value.astimezone(local_timezone).replace(tzinfo=None)
 
 
 def _convert_millisecond_to_datetime(milli, timezone=DEFAULT_TIMEZONE):
     try:
-        return _get_datetime_epoch(timezone) + timedelta(milliseconds=milli)
+        target_tz = _resolve_timezone(timezone)
+        if target_tz is None:
+            seconds, milliseconds = divmod(milli, 1000)
+            return _local_datetime_from_timestamp(seconds, milliseconds * 1000)
+        return (_utc_datetime_epoch + timedelta(milliseconds=milli)).astimezone(target_tz)
     except OverflowError:
         # catch OverflowError and pass
         print("WARN: datetime overflow!")
@@ -80,7 +97,11 @@ def _convert_millisecond_to_datetime(milli, timezone=DEFAULT_TIMEZONE):
 
 def _convert_microsecond_to_datetime(micro, timezone=DEFAULT_TIMEZONE):
     try:
-        return _get_datetime_epoch(timezone) + timedelta(microseconds=micro)
+        target_tz = _resolve_timezone(timezone)
+        if target_tz is None:
+            seconds, microseconds = divmod(micro, 1000000)
+            return _local_datetime_from_timestamp(seconds, microseconds)
+        return (_utc_datetime_epoch + timedelta(microseconds=micro)).astimezone(target_tz)
     except OverflowError:
         # catch OverflowError and pass
         print("WARN: datetime overflow!")
@@ -89,7 +110,11 @@ def _convert_microsecond_to_datetime(micro, timezone=DEFAULT_TIMEZONE):
 
 def _convert_epoch_with_microsecond_resolution(seconds, microseconds, timezone=DEFAULT_TIMEZONE):
     try:
-        return _get_datetime_epoch(timezone) + timedelta(seconds=seconds, microseconds=microseconds)
+        target_tz = _resolve_timezone(timezone)
+        if target_tz is None:
+            extra_seconds, microseconds = divmod(microseconds, 1000000)
+            return _local_datetime_from_timestamp(seconds + extra_seconds, microseconds)
+        return (_utc_datetime_epoch + timedelta(seconds=seconds, microseconds=microseconds)).astimezone(target_tz)
     except OverflowError:
         # catch OverflowError and pass
         print("WARN: datetime overflow!")
@@ -123,12 +148,14 @@ def _crow_timestamp_to_python(
 
     raw_values = ctypes.cast(data, ctypes.POINTER(ctypes.c_int64))[: abs(num_of_rows)]
     return [
-        None
-        if is_null[i]
-        else _convert_timestamp_value(
-            raw_value,
-            precision,
-            timezone,
+        (
+            None
+            if is_null[i]
+            else _convert_timestamp_value(
+                raw_value,
+                precision,
+                timezone,
+            )
         )
         for i, raw_value in enumerate(raw_values)
     ]
