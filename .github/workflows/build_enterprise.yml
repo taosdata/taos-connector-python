@@ -38,7 +38,7 @@ jobs:
   test:
     runs-on: ubuntu-22.04
     env:
-      TDENGINE_NIGHTLY_PACKAGE: tsdb-nightly-dev-linux-x64
+      TDENGINE_NIGHTLY_PACKAGE: tsdb-nightly-main-linux-x64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
