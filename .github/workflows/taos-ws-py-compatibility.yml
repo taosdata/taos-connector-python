@@ -29,10 +29,16 @@ on:
       - "3.0"
     tags:
       - taos-ws-py-v*
+    paths:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py-compatibility.yml"
   pull_request:
     branches:
       - "main"
       - "3.0"
+    paths:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py-compatibility.yml"
 
 env:
   PYTHON_VERSION: "3.10"
@@ -54,7 +60,7 @@ jobs:
         uses: tj-actions/changed-files@v46
         with:
           files: |
-            .github/workflows/taos-ws-py*.yml
+            .github/workflows/taos-ws-py-compatibility.yml
             taos-ws-py/**
 
       - name: Set rebuild status

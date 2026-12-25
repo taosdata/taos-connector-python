@@ -28,7 +28,7 @@ on:
   push:
     paths:
       - "taos-ws-py/**"
-      - ".github/workflows/taos-ws-py*.yml"
+      - ".github/workflows/taos-ws-py-audit.yml"
 
 permissions:
   contents: read

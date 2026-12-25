@@ -29,7 +29,7 @@ on:
       - "3.0"
     paths:
       - "taos-ws-py/**"
-      - ".github/workflows/taos-ws-py*.yml"
+      - ".github/workflows/taos-ws-py-sbom.yml"
   release:
     types:
       - published
