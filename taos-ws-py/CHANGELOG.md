@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Conventional Changelog](https://www.conventionalcommits.org/en/v1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.7.2 - 2026-12-24
+
+### Enhancements:
+
+- Update the Rust connector to [`b502e33b`](https://github.com/taosdata/taos-connector-rust/commit/b502e33b6ccfa2f51c7119b2fe28b80c73508224).
+
 ## v0.7.1 - 2026-11-03
 
 ### Bug Fixes:
