@@ -27,10 +27,16 @@ on:
     branches:
       - "main"
       - "3.0"
+    paths-ignore:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py*.yml"
   pull_request:
     branches:
       - "main"
       - "3.0"
+    paths-ignore:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py*.yml"
   workflow_dispatch:
     inputs:
       tdengine_branch:
@@ -40,7 +46,7 @@ on:
 
 jobs:
   build-tdengine:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     outputs:
       commit_id: ${{ steps.get_commit_id.outputs.commit_id }}
     steps:
@@ -85,7 +91,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.base_ref }}-${{ steps.get_commit_id.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.base_ref }}-${{ steps.get_commit_id.outputs.commit_id }}
 
       - name: Cache server by push
         if: github.event_name == 'push'
@@ -93,7 +99,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.ref_name }}-${{ steps.get_commit_id.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.ref_name }}-${{ steps.get_commit_id.outputs.commit_id }}
 
       - name: Cache server manually
         if: github.event_name == 'workflow_dispatch'
@@ -101,7 +107,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ inputs.tdengine_branch }}-${{ steps.get_commit_id.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ inputs.tdengine_branch }}-${{ steps.get_commit_id.outputs.commit_id }}
 
       - name: prepare install
         if: >
@@ -182,7 +188,8 @@ jobs:
           cp ./TDengine/debug/build/lib/libtaos.dylib ./release/
           cp ./TDengine/debug/build/lib/libtaosnative.dylib ./release/
           cp ./TDengine/include/client/taos.h ./release/
-          cat >./release/install.sh<<EOF 
+          cat >./release/install.sh<<EOF
+          mkdir -p /usr/local/bin /usr/local/lib /usr/local/include
           echo "-------------"
           ls -l /usr/local/lib/
           chmod +x ./taos
@@ -201,11 +208,11 @@ jobs:
           tar -zcvf server.tar.gz ./release
 
   build-poetry:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     needs: build-tdengine
     steps:
       - name: Set up Python 3.12
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -215,9 +222,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.base_ref }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.base_ref }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ github.base_ref }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ github.base_ref }}-
 
       - name: get cache server by push
         if: github.event_name == 'push'
@@ -225,9 +232,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.ref_name }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.ref_name }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ github.ref_name }}-
 
       - name: get cache server manually
         if: github.event_name == 'workflow_dispatch'
@@ -235,9 +242,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ inputs.tdengine_branch }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ inputs.tdengine_branch }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ inputs.tdengine_branch }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ inputs.tdengine_branch }}-
 
       - name: prepare install
         run: |
@@ -258,7 +265,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.poetry
-          key: macos-poetry
+          key: macos-${{ runner.arch }}-poetry
 
       #----------------------------------------------
       # install & configure poetry
@@ -279,7 +286,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: venv-${{ runner.os }}-${{ hashFiles('**/poetry.lock') }}
+          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/poetry.lock') }}
 
       #----------------------------------------------
       # install dependencies if cache does not exist
@@ -304,18 +311,23 @@ jobs:
           poetry build
 
   test:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     needs: build-tdengine
     steps:
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: get cache server by pr
         if: github.event_name == 'pull_request'
         id: get-cache-server-pr
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.base_ref }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.base_ref }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ github.base_ref }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ github.base_ref }}-
 
       - name: get cache server by push
         if: github.event_name == 'push'
@@ -323,9 +335,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ github.ref_name }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ github.ref_name }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ github.ref_name }}-
 
       - name: get cache server manually
         if: github.event_name == 'workflow_dispatch'
@@ -333,14 +345,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server.tar.gz
-          key: ${{ runner.os }}-build-${{ inputs.tdengine_branch }}-${{ needs.build-tdengine.outputs.commit_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-build-${{ inputs.tdengine_branch }}-${{ needs.build-tdengine.outputs.commit_id }}
           restore-keys: |
-            ${{ runner.os }}-build-${{ inputs.tdengine_branch }}-
-
-      - name: prepare install
-        run: |
-          sudo mkdir -p /usr/local/lib
-          sudo mkdir -p /usr/local/include
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ inputs.tdengine_branch }}-
 
       - name: install TDengine
         run: |
@@ -356,7 +363,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.poetry
-          key: macos-poetry
+          key: macos-${{ runner.arch }}-poetry
 
       #----------------------------------------------
       # install & configure poetry
@@ -377,7 +384,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: venv-${{ runner.os }}-${{ hashFiles('**/poetry.lock') }}
+          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/poetry.lock') }}
 
       #----------------------------------------------
       # install dependencies if cache does not exist

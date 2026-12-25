@@ -28,11 +28,17 @@ on:
       - "main"
       - "3.0"
       - "dev"
+    paths-ignore:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py*.yml"
   pull_request:
     branches:
       - "main"
       - "3.0"
       - "dev"
+    paths-ignore:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py*.yml"
 
 jobs:
   test:

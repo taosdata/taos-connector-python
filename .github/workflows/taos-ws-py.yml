@@ -29,10 +29,16 @@ on:
       - "3.0"
     tags:
       - taos-ws-py-v*
+    paths:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py.yml"
   pull_request:
     branches:
       - main
       - "3.0"
+    paths:
+      - "taos-ws-py/**"
+      - ".github/workflows/taos-ws-py.yml"
 
 env:
   PYTHON_VERSION: "3.10" # to build abi3 wheels

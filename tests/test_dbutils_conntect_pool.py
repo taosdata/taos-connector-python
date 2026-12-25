@@ -22,6 +22,7 @@
 
 import taos
 import threading
+import time
 import utils
 from dbutils.pooled_db import PooledDB
 from utils import PORT
@@ -53,7 +54,7 @@ def init_db():
         cursor = conn.cursor()
         # create database
         cursor.execute("DROP DATABASE IF EXISTS power")  # Fix: DROP not Drop
-        rowsAffected = cursor.execute("CREATE DATABASE IF NOT EXISTS power")
+        rowsAffected = cursor.execute("CREATE DATABASE IF NOT EXISTS power PRECISION 'ms'")
         print(f"Create database power successfully, rowsAffected: {rowsAffected}")
         assert rowsAffected == 0
 
@@ -70,7 +71,7 @@ def init_db():
             conn.close()
 
 
-def taos_insert_sql(i: int):
+def taos_insert_sql(first_timestamp_ms: int):
     conn = None
     host = "localhost"
     port = PORT
@@ -80,10 +81,11 @@ def taos_insert_sql(i: int):
         sql = f"""
             INSERT INTO 
             power.d1001 USING power.meters (groupid, location) TAGS(2, 'California.SanFrancisco')
-                VALUES (NOW + {i + 1}a, 10.30000, 219, 0.31000) 
-                (NOW + {i + 2}a, 12.60000, 218, 0.33000) (NOW + {i + 3}a, 12.30000, 221, 0.31000)
+                VALUES ({first_timestamp_ms}, 10.30000, 219, 0.31000)
+                ({first_timestamp_ms + 1}, 12.60000, 218, 0.33000)
+                ({first_timestamp_ms + 2}, 12.30000, 221, 0.31000)
             power.d1002 USING power.meters (groupid, location)  TAGS(3, 'California.SanFrancisco') 
-                VALUES (NOW + {i + 1}a, 10.30000, 218, 0.25000)
+                VALUES ({first_timestamp_ms}, 10.30000, 218, 0.25000)
             """
         affectedRows = cursor.execute(sql)
         print(f"Successfully inserted {affectedRows} rows to power.meters.")
@@ -133,11 +135,15 @@ def test_connection_pool():
     print("TDengine database list:", result)
 
     # Multithreaded concurrent test
+    base_timestamp_ms = time.time_ns() // 1_000_000
     threads = []
-    for i in range(5):
-        t1 = threading.Thread(target=taos_insert_sql, args=(i * 10,), name=f"Insert-{i}")
+    for worker_index in range(5):
+        first_timestamp_ms = base_timestamp_ms + worker_index * 10
+        t1 = threading.Thread(target=taos_insert_sql, args=(first_timestamp_ms,), name=f"Insert-{worker_index}")
         # Fix: Use COUNT(*) instead of SELECT * to avoid memory issues
-        t2 = threading.Thread(target=query_native, args=("SELECT COUNT(*) FROM power.meters",), name=f"Query-{i}")
+        t2 = threading.Thread(
+            target=query_native, args=("SELECT COUNT(*) FROM power.meters",), name=f"Query-{worker_index}"
+        )
         threads.extend([t1, t2])
         t1.start()
         t2.start()
