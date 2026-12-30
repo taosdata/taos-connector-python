@@ -451,6 +451,21 @@ def _make_field_e(name, field_type, precision=0, scale=0, nbytes=8):
     return f
 
 
+def test_windows_loader_returns_library_found_on_path(monkeypatch):
+    library = object()
+
+    def load_library(name):
+        if name == "taos":
+            raise OSError("taos not found by name")
+        assert name == "C:/TDengine/taos.dll"
+        return library
+
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(LoadLibrary=load_library), raising=False)
+    monkeypatch.setattr("ctypes.util.find_library", lambda name: f"C:/TDengine/{name}.dll")
+
+    assert cinterface._load_taos_windows() is library
+
+
 def test_parse_client_version_and_timestamp_field_precision_gate(monkeypatch):
     assert cinterface._parse_client_version("3.4.2.0") == (3, 4, 2, 0)
     assert cinterface._parse_client_version("3.4.4.2.alpha") == (3, 4, 4, 2)

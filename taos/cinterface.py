@@ -78,7 +78,7 @@ def _load_taos_windows():
         try:
             from ctypes.util import find_library
 
-            ctypes.windll.LoadLibrary(find_library("taos"))
+            return ctypes.windll.LoadLibrary(find_library("taos"))
         except Exception as final_err:
             raise InterfaceError("unable to load taos client library: %s" % final_err)
 
